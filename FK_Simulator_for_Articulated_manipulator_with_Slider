@@ -1,0 +1,79 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.widgets import Slider
+from mpl_toolkits.mplot3d import Axes3D
+
+# ====== Forward Kinematics Function ======
+def fk_articulated(L1, L2, L3, theta1, theta2, theta3):
+    """
+    Forward kinematics of a 3DOF articulated manipulator:
+    Joint1: revolute about Z
+    Joint2: revolute about local Y
+    Joint3: revolute about local Y
+    """
+    # End effector position
+    Px = (L2*np.cos(theta2) + L3*np.cos(theta2+theta3)) * np.cos(theta1)
+    Py = (L2*np.cos(theta2) + L3*np.cos(theta2+theta3)) * np.sin(theta1)
+    Pz = L1 + L2*np.sin(theta2) + L3*np.sin(theta2+theta3)
+
+    # Intermediate joints for visualization
+    j1 = np.array([0, 0, L1])  # after link1
+    j2 = np.array([
+        L2*np.cos(theta2)*np.cos(theta1),
+        L2*np.cos(theta2)*np.sin(theta1),
+        L1 + L2*np.sin(theta2)
+    ])
+    ee = np.array([Px, Py, Pz])
+    return j1, j2, ee
+
+
+# ====== Initial Parameters ======
+L1, L2, L3 = 2.0, 4.0, 3.0
+theta1_0, theta2_0, theta3_0 = np.pi/6, np.pi/6, np.pi/6
+
+# ====== Plot Setup ======
+fig = plt.figure()
+ax = fig.add_subplot(111, projection='3d')
+plt.subplots_adjust(left=0.1, bottom=0.35)
+
+ax.set_xlim(-10, 10)
+ax.set_ylim(-10, 10)
+ax.set_zlim(0, 10)
+ax.set_title("3DOF Articulated Manipulator - Forward Kinematics Simulation")
+
+line, = ax.plot([], [], [], 'o-', lw=4, color="blue")
+end_eff_text = ax.text2D(0.05, 0.95, '', transform=ax.transAxes)
+
+
+# ====== Initial Plot ======
+def update_plot(theta1, theta2, theta3):
+    j1, j2, ee = fk_articulated(L1, L2, L3, theta1, theta2, theta3)
+    xs = [0, j1[0], j2[0], ee[0]]
+    ys = [0, j1[1], j2[1], ee[1]]
+    zs = [0, j1[2], j2[2], ee[2]]
+
+    line.set_data(xs, ys)
+    line.set_3d_properties(zs)
+    end_eff_text.set_text(f"EE: ({ee[0]:.2f}, {ee[1]:.2f}, {ee[2]:.2f})")
+    fig.canvas.draw_idle()
+
+
+update_plot(theta1_0, theta2_0, theta3_0)
+
+# ====== Sliders ======
+ax_theta1 = plt.axes([0.2, 0.25, 0.65, 0.03])
+ax_theta2 = plt.axes([0.2, 0.20, 0.65, 0.03])
+ax_theta3 = plt.axes([0.2, 0.15, 0.65, 0.03])
+
+slider_theta1 = Slider(ax_theta1, 'Theta1 (rad)', -np.pi, np.pi, valinit=theta1_0)
+slider_theta2 = Slider(ax_theta2, 'Theta2 (rad)', -np.pi/2, np.pi*(3/2), valinit=theta2_0)
+slider_theta3 = Slider(ax_theta3, 'Theta3 (rad)', -np.pi, np.pi, valinit=theta3_0)
+
+def slider_update(val):
+    update_plot(slider_theta1.val, slider_theta2.val, slider_theta3.val)
+
+slider_theta1.on_changed(slider_update)
+slider_theta2.on_changed(slider_update)
+slider_theta3.on_changed(slider_update)
+
+plt.show()

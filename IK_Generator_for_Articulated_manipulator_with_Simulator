@@ -1,0 +1,188 @@
+import numpy as np
+import tkinter as tk
+from tkinter import filedialog, messagebox
+import pandas as pd
+import matplotlib.pyplot as plt
+import matplotlib.animation as animation
+from mpl_toolkits.mplot3d import Axes3D
+
+# ============================
+# Global animation variable
+# ============================
+ani = None
+
+# ============================
+# Inverse Kinematics
+# ============================
+def ik_articulated(Px, Py, Pz, L1, L2, L3, prev_solution=None):
+    theta1 = np.arctan2(Py, Px)
+    r = np.hypot(Px, Py)
+    z_prime = Pz - L1
+    D = np.hypot(r, z_prime)
+
+    cos_theta3 = (D*D - L2*L2 - L3*L3) / (2 * L2 * L3)
+    if cos_theta3 < -1.0 - 1e-9 or cos_theta3 > 1.0 + 1e-9:
+        raise ValueError("Unreachable point")
+    cos_theta3 = np.clip(cos_theta3, -1.0, 1.0)
+
+    theta3_pos = np.arccos(cos_theta3)
+    theta3_neg = -theta3_pos
+
+    def compute_theta2(th3):
+        kx = L2 + L3 * np.cos(th3)
+        ky = L3 * np.sin(th3)
+        return np.arctan2(z_prime, r) - np.arctan2(ky, kx)
+
+    sol_pos = (theta1, compute_theta2(theta3_pos), theta3_pos)
+    sol_neg = (theta1, compute_theta2(theta3_neg), theta3_neg)
+
+    if prev_solution is None:
+        return sol_pos
+    else:
+        dist_pos = np.linalg.norm(np.subtract(sol_pos, prev_solution))
+        dist_neg = np.linalg.norm(np.subtract(sol_neg, prev_solution))
+        return sol_pos if dist_pos < dist_neg else sol_neg
+
+# ============================
+# Forward Kinematics
+# ============================
+def fk_articulated(L1, L2, L3, th1, th2, th3):
+    Px = (L2 * np.cos(th2) + L3 * np.cos(th2 + th3)) * np.cos(th1)
+    Py = (L2 * np.cos(th2) + L3 * np.cos(th2 + th3)) * np.sin(th1)
+    Pz = L1 + L2 * np.sin(th2) + L3 * np.sin(th2 + th3)
+
+    j0 = np.array([0, 0, 0])
+    j1 = np.array([0, 0, L1])
+    j2 = np.array([L2 * np.cos(th2) * np.cos(th1),
+                   L2 * np.cos(th2) * np.sin(th1),
+                   L1 + L2 * np.sin(th2)])
+    ee = np.array([Px, Py, Pz])
+    return j0, j1, j2, ee
+
+# ============================
+# Run IK
+# ============================
+def run_ik():
+    global ani
+    try:
+        x_expr = x_entry.get().strip()
+        y_expr = y_entry.get().strip()
+        z_expr = z_entry.get().strip()
+        t_end = float(t_entry.get().strip())
+        steps = int(steps_entry.get().strip())
+
+        # Link lengths
+        L1, L2, L3 = 2.0, 3.0, 2.0
+
+        t_vec = np.linspace(0, t_end, steps)
+        x_vals = [float(eval(x_expr, {"t": tt, "np": np})) for tt in t_vec]
+        y_vals = [float(eval(y_expr, {"t": tt, "np": np})) for tt in t_vec]
+        z_vals = [float(eval(z_expr, {"t": tt, "np": np})) for tt in t_vec]
+
+        theta1s, theta2s, theta3s = [], [], []
+        prev_sol = None
+        for Px, Py, Pz in zip(x_vals, y_vals, z_vals):
+            th1, th2, th3 = ik_articulated(Px, Py, Pz, L1, L2, L3, prev_solution=prev_sol)
+            theta1s.append(th1)
+            theta2s.append(th2)
+            theta3s.append(th3)
+            prev_sol = (th1, th2, th3)
+
+        df = pd.DataFrame({"time": t_vec, "theta1": theta1s,
+                           "theta2": theta2s, "theta3": theta3s})
+        file_path = filedialog.asksaveasfilename(defaultextension=".csv",
+                                                 filetypes=[("CSV files", "*.csv")])
+        if file_path:
+            df.to_csv(file_path, index=False)
+            messagebox.showinfo("Success", f"File saved: {file_path}")
+
+        simulate_articulated(t_vec, x_vals, y_vals, z_vals, theta1s, theta2s, theta3s, L1, L2, L3)
+
+    except Exception as e:
+        messagebox.showerror("Error", str(e))
+
+# ============================
+# Simulator
+# ============================
+def simulate_articulated(t_vec, x_vals, y_vals, z_vals, th1s, th2s, th3s, L1, L2, L3):
+    global ani
+    fig = plt.figure(figsize=(7,6))
+    ax = fig.add_subplot(111, projection="3d")
+    margin = L1 + L2 + L3
+    ax.set_xlim(-margin, margin)
+    ax.set_ylim(-margin, margin)
+    ax.set_zlim(0, margin)
+    ax.set_xlabel("X")
+    ax.set_ylabel("Y")
+    ax.set_zlabel("Z")
+    ax.set_title("3DOF Articulated IK Simulation (Extended Workspace)")
+
+    robot_line, = ax.plot([], [], [], 'o-', lw=3, color="blue")
+    trace_line, = ax.plot([], [], [], 'r--', lw=1)
+
+    info_text = ax.text2D(0.02, 0.95, '', transform=ax.transAxes,
+                          fontsize=9, verticalalignment='top',
+                          bbox=dict(boxstyle="round", facecolor="wheat", alpha=0.7))
+
+    x_hist, y_hist, z_hist = [], [], []
+
+    def update(frame):
+        th1, th2, th3 = th1s[frame], th2s[frame], th3s[frame]
+        j0, j1, j2, ee = fk_articulated(L1, L2, L3, th1, th2, th3)
+
+        xs = [j0[0], j1[0], j2[0], ee[0]]
+        ys = [j0[1], j1[1], j2[1], ee[1]]
+        zs = [j0[2], j1[2], j2[2], ee[2]]
+        robot_line.set_data(xs, ys)
+        robot_line.set_3d_properties(zs)
+
+        x_hist.append(ee[0])
+        y_hist.append(ee[1])
+        z_hist.append(ee[2])
+        trace_line.set_data(x_hist, y_hist)
+        trace_line.set_3d_properties(z_hist)
+
+        info_text.set_text(
+            f"t={t_vec[frame]:.2f}\nθ1={th1:.2f}, θ2={th2:.2f}, θ3={th3:.2f}\nEE=({ee[0]:.2f},{ee[1]:.2f},{ee[2]:.2f})"
+        )
+        return robot_line, trace_line, info_text
+
+    ani = animation.FuncAnimation(fig, update, frames=len(t_vec),
+                                  interval=100, blit=False, repeat=False)
+    plt.show()
+
+# ============================
+# GUI Setup
+# ============================
+root = tk.Tk()
+root.title("Articulated 3DOF IK Simulator")
+
+tk.Label(root, text="x(t):").grid(row=0, column=0, sticky="w")
+x_entry = tk.Entry(root, width=45)
+x_entry.insert(0, "4*np.cos(t)")
+x_entry.grid(row=0, column=1, padx=4, pady=2)
+
+tk.Label(root, text="y(t):").grid(row=1, column=0, sticky="w")
+y_entry = tk.Entry(root, width=45)
+y_entry.insert(0, "4*np.sin(t)")
+y_entry.grid(row=1, column=1, padx=4, pady=2)
+
+tk.Label(root, text="z(t):").grid(row=2, column=0, sticky="w")
+z_entry = tk.Entry(root, width=45)
+z_entry.insert(0, "2 + np.sin(2*t)")
+z_entry.grid(row=2, column=1, padx=4, pady=2)
+
+tk.Label(root, text="t_end:").grid(row=3, column=0, sticky="w")
+t_entry = tk.Entry(root, width=20)
+t_entry.insert(0, "6.28")
+t_entry.grid(row=3, column=1, sticky="w")
+
+tk.Label(root, text="steps:").grid(row=4, column=0, sticky="w")
+steps_entry = tk.Entry(root, width=20)
+steps_entry.insert(0, "200")
+steps_entry.grid(row=4, column=1, sticky="w")
+
+run_btn = tk.Button(root, text="Run IK & Simulate", command=run_ik)
+run_btn.grid(row=5, column=0, columnspan=2, pady=10)
+
+root.mainloop()
